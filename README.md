@@ -49,8 +49,7 @@ sudo insmod build/snd-arturia-af16rig.ko
 Build first, then:
 
 ```
-sudo make install
-sudo depmod
+sudo make modules_install
 sudo modprobe snd-arturia-af16rig
 ```
 
