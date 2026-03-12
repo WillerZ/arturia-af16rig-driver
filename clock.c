@@ -19,7 +19,6 @@
 #include "card.h"
 #include "helper.h"
 #include "clock.h"
-#include "quirks.h"
 
 union uac23_clock_source_desc {
 	struct uac_clock_source_descriptor v2;
@@ -176,70 +175,6 @@ static int uac_clock_selector_set_val(struct snd_usb_audio *chip,
 	return ret;
 }
 
-static bool uac_clock_source_is_valid_quirk(struct snd_usb_audio *chip,
-					    const struct audioformat *fmt,
-					    int source_id)
-{
-	bool ret = false;
-	int count;
-	unsigned char data;
-	struct usb_device *dev = chip->dev;
-	union uac23_clock_source_desc *cs_desc;
-	struct usb_host_interface *ctrl_intf;
-
-	ctrl_intf = snd_usb_find_ctrl_interface(chip, fmt->iface);
-	cs_desc = snd_usb_find_clock_source(chip, source_id, fmt);
-	if (!cs_desc)
-		return false;
-
-	if (fmt->protocol == UAC_VERSION_2) {
-		/*
-		 * Assume the clock is valid if clock source supports only one
-		 * single sample rate, the terminal is connected directly to it
-		 * (there is no clock selector) and clock type is internal.
-		 * This is to deal with some Denon DJ controllers that always
-		 * reports that clock is invalid.
-		 */
-		if (fmt->nr_rates == 1 &&
-		    (fmt->clock & 0xff) == cs_desc->v2.bClockID &&
-		    (cs_desc->v2.bmAttributes & 0x3) !=
-				UAC_CLOCK_SOURCE_TYPE_EXT)
-			return true;
-	}
-
-	/*
-	 * MOTU MicroBook IIc
-	 * Sample rate changes takes more than 2 seconds for this device. Clock
-	 * validity request returns false during that period.
-	 */
-	if (chip->usb_id == USB_ID(0x07fd, 0x0004)) {
-		count = 0;
-
-		while ((!ret) && (count < 50)) {
-			int err;
-
-			msleep(100);
-
-			err = snd_usb_ctl_msg(dev, usb_rcvctrlpipe(dev, 0), UAC2_CS_CUR,
-					      USB_TYPE_CLASS | USB_RECIP_INTERFACE | USB_DIR_IN,
-					      UAC2_CS_CONTROL_CLOCK_VALID << 8,
-					      snd_usb_ctrl_intf(ctrl_intf) | (source_id << 8),
-					      &data, sizeof(data));
-			if (err < 0) {
-				dev_warn(&dev->dev,
-					 "%s(): cannot get clock validity for id %d\n",
-					   __func__, source_id);
-				return false;
-			}
-
-			ret = !!data;
-			count++;
-		}
-	}
-
-	return ret;
-}
-
 static bool uac_clock_source_is_valid(struct snd_usb_audio *chip,
 				      const struct audioformat *fmt,
 				      int source_id)
@@ -288,8 +223,7 @@ static bool uac_clock_source_is_valid(struct snd_usb_audio *chip,
 
 	if (data)
 		return true;
-	else
-		return uac_clock_source_is_valid_quirk(chip, fmt, source_id);
+	return false;
 }
 
 static int __uac_clock_find_source(struct snd_usb_audio *chip,
@@ -384,8 +318,7 @@ static int __uac_clock_find_source(struct snd_usb_audio *chip,
 					      visited, validate);
 		if (ret > 0) {
 			/* Skip setting clock selector again for some devices */
-			if (chip->quirk_flags & QUIRK_FLAG_SKIP_CLOCK_SELECTOR ||
-			    !writeable)
+			if (!writeable)
 				return ret;
 			err = uac_clock_selector_set_val(chip, entity_id, cur, fmt->iface);
 			if (err < 0) {
@@ -492,10 +425,6 @@ static int set_sample_rate_v1(struct snd_usb_audio *chip,
 		return err;
 	}
 
-	/* Don't check the sample rate for devices which we know don't
-	 * support reading */
-	if (chip->quirk_flags & QUIRK_FLAG_GET_SAMPLE_RATE)
-		return 0;
 	/* the firmware is likely buggy, don't repeat to fail too many times */
 	if (chip->sample_rate_read_error > 2)
 		return 0;
@@ -617,10 +546,6 @@ static int set_sample_rate_v2v3(struct snd_usb_audio *chip,
 		 */
 		clock = snd_usb_clock_find_source(chip, fmt, false);
 
-		/* Hardcoded sample rates */
-		if (chip->quirk_flags & QUIRK_FLAG_IGNORE_CLOCK_SOURCE)
-			return 0;
-
 		if (clock < 0)
 			return clock;
 	}
@@ -653,8 +578,6 @@ static int set_sample_rate_v2v3(struct snd_usb_audio *chip,
 		bool prev_base_48k = (prev_rate % 48000 == 0);
 		if (cur_base_48k != prev_base_48k) {
 			usb_set_interface(chip->dev, fmt->iface, fmt->altsetting);
-			if (chip->quirk_flags & QUIRK_FLAG_IFACE_DELAY)
-				msleep(50);
 		}
 	}
 

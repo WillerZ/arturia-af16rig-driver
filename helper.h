@@ -41,6 +41,5 @@ static inline int snd_usb_ctrl_intf(struct usb_host_interface *ctrl_intf)
 
 /* in validate.c */
 bool snd_usb_validate_audio_desc(void *p, int protocol);
-bool snd_usb_validate_midi_desc(void *p);
 
 #endif /* __USBAUDIO_HELPER_H */

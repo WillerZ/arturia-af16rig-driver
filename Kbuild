@@ -8,6 +8,7 @@ snd-arturia-af16rig-y := 	card.o \
 				format.o \
 				helper.o \
 				implicit.o \
+				media.o \
 				mixer.o \
 				pcm.o \
 				power.o \

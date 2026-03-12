@@ -14,7 +14,6 @@
 
 #include "usbaudio.h"
 #include "card.h"
-#include "quirks.h"
 #include "helper.h"
 #include "clock.h"
 #include "format.h"
@@ -112,16 +111,10 @@ static u64 parse_audio_format_i_type(struct snd_usb_audio *chip,
 			pcm_formats |= SNDRV_PCM_FMTBIT_S8;
 			break;
 		case 2:
-			if (snd_usb_is_big_endian_format(chip, fp))
-				pcm_formats |= SNDRV_PCM_FMTBIT_S16_BE; /* grrr, big endian!! */
-			else
-				pcm_formats |= SNDRV_PCM_FMTBIT_S16_LE;
+			pcm_formats |= SNDRV_PCM_FMTBIT_S16_LE;
 			break;
 		case 3:
-			if (snd_usb_is_big_endian_format(chip, fp))
-				pcm_formats |= SNDRV_PCM_FMTBIT_S24_3BE; /* grrr, big endian!! */
-			else
-				pcm_formats |= SNDRV_PCM_FMTBIT_S24_3LE;
+			pcm_formats |= SNDRV_PCM_FMTBIT_S24_3LE;
 			break;
 		case 4:
 			pcm_formats |= SNDRV_PCM_FMTBIT_S32_LE;
@@ -153,8 +146,6 @@ static u64 parse_audio_format_i_type(struct snd_usb_audio *chip,
 			 "%u:%d : unsupported format bits %#llx\n",
 			 fp->iface, fp->altsetting, format);
 	}
-
-	pcm_formats |= snd_usb_interface_dsd_format_quirks(chip, fp, sample_bytes);
 
 	return pcm_formats;
 }
@@ -416,61 +407,6 @@ skip_rate:
 	return nr_rates;
 }
 
-/* Line6 Helix series and the Rode Rodecaster Pro don't support the
- * UAC2_CS_RANGE usb function call. Return a static table of known
- * clock rates.
- */
-static int line6_parse_audio_format_rates_quirk(struct snd_usb_audio *chip,
-						struct audioformat *fp)
-{
-	switch (chip->usb_id) {
-	case USB_ID(0x0e41, 0x4241): /* Line6 Helix */
-	case USB_ID(0x0e41, 0x4242): /* Line6 Helix Rack */
-	case USB_ID(0x0e41, 0x4244): /* Line6 Helix LT */
-	case USB_ID(0x0e41, 0x4246): /* Line6 HX-Stomp */
-	case USB_ID(0x0e41, 0x4253): /* Line6 HX-Stomp XL */
-	case USB_ID(0x0e41, 0x4247): /* Line6 Pod Go */
-	case USB_ID(0x0e41, 0x4248): /* Line6 Helix >= fw 2.82 */
-	case USB_ID(0x0e41, 0x4249): /* Line6 Helix Rack >= fw 2.82 */
-	case USB_ID(0x0e41, 0x424a): /* Line6 Helix LT >= fw 2.82 */
-	case USB_ID(0x0e41, 0x424b): /* Line6 Pod Go */
-	case USB_ID(0x19f7, 0x0011): /* Rode Rodecaster Pro */
-		return set_fixed_rate(fp, 48000, SNDRV_PCM_RATE_48000);
-	}
-
-	return -ENODEV;
-}
-
-/* check whether the given altsetting is supported for the already set rate */
-static bool check_valid_altsetting_v2v3(struct snd_usb_audio *chip, int iface,
-					int altsetting)
-{
-	struct usb_device *dev = chip->dev;
-	__le64 raw_data = 0;
-	u64 data;
-	int err;
-
-	/* we assume 64bit is enough for any altsettings */
-	if (snd_BUG_ON(altsetting >= 64 - 8))
-		return false;
-
-	err = snd_usb_ctl_msg(dev, usb_rcvctrlpipe(dev, 0), UAC2_CS_CUR,
-			      USB_TYPE_CLASS | USB_RECIP_INTERFACE | USB_DIR_IN,
-			      UAC2_AS_VAL_ALT_SETTINGS << 8,
-			      iface, &raw_data, sizeof(raw_data));
-	if (err < 0)
-		return false;
-
-	data = le64_to_cpu(raw_data);
-	/* first byte contains the bitmap size */
-	if ((data & 0xff) * 8 < altsetting)
-		return false;
-	if (data & (1ULL << (altsetting + 8)))
-		return true;
-
-	return false;
-}
-
 /*
  * Validate each sample rate with the altsetting
  * Rebuild the rate table if only partial values are valid
@@ -479,72 +415,7 @@ static int validate_sample_rate_table_v2v3(struct snd_usb_audio *chip,
 					   struct audioformat *fp,
 					   int clock)
 {
-	struct usb_device *dev = chip->dev;
-	struct usb_host_interface *alts;
-	unsigned int *table;
-	unsigned int nr_rates;
-	int i, err;
-	u32 bmControls;
-
-	/* performing the rate verification may lead to unexpected USB bus
-	 * behavior afterwards by some unknown reason.  Do this only for the
-	 * known devices.
-	 */
-	if (!(chip->quirk_flags & QUIRK_FLAG_VALIDATE_RATES))
-		return 0; /* don't perform the validation as default */
-
-	alts = snd_usb_get_host_interface(chip, fp->iface, fp->altsetting);
-	if (!alts)
-		return 0;
-
-	if (fp->protocol == UAC_VERSION_3) {
-		struct uac3_as_header_descriptor *as = snd_usb_find_csint_desc(
-				alts->extra, alts->extralen, NULL, UAC_AS_GENERAL);
-		bmControls = le32_to_cpu(as->bmControls);
-	} else {
-		struct uac2_as_header_descriptor *as = snd_usb_find_csint_desc(
-				alts->extra, alts->extralen, NULL, UAC_AS_GENERAL);
-		bmControls = as->bmControls;
-	}
-
-	if (!uac_v2v3_control_is_readable(bmControls,
-				UAC2_AS_VAL_ALT_SETTINGS))
-		return 0;
-
-	table = kcalloc(fp->nr_rates, sizeof(*table), GFP_KERNEL);
-	if (!table)
-		return -ENOMEM;
-
-	/* clear the interface altsetting at first */
-	usb_set_interface(dev, fp->iface, 0);
-
-	nr_rates = 0;
-	for (i = 0; i < fp->nr_rates; i++) {
-		err = snd_usb_set_sample_rate_v2v3(chip, fp, clock,
-						   fp->rate_table[i]);
-		if (err < 0)
-			continue;
-
-		if (check_valid_altsetting_v2v3(chip, fp->iface, fp->altsetting))
-			table[nr_rates++] = fp->rate_table[i];
-	}
-
-	if (!nr_rates) {
-		usb_audio_dbg(chip,
-			      "No valid sample rate available for %d:%d, assuming a firmware bug\n",
-			      fp->iface, fp->altsetting);
-		nr_rates = fp->nr_rates; /* continue as is */
-	}
-
-	if (fp->nr_rates == nr_rates) {
-		kfree(table);
-		return 0;
-	}
-
-	kfree(fp->rate_table);
-	fp->rate_table = table;
-	fp->nr_rates = nr_rates;
-	return 0;
+	return 0; /* don't perform the validation as default */
 }
 
 /*
@@ -576,8 +447,6 @@ static int parse_audio_format_rates_v2v3(struct snd_usb_audio *chip,
 			      tmp, sizeof(tmp));
 
 	if (ret < 0) {
-		/* line6 helix devices don't support UAC2_CS_CONTROL_SAM_FREQ call */
-		ret_l6 = line6_parse_audio_format_rates_quirk(chip, fp);
 		if (ret_l6 == -ENODEV) {
 			/* no line6 device found continue showing the error */
 			dev_err(&dev->dev,

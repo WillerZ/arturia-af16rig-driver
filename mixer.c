@@ -47,7 +47,6 @@
 #include "usbaudio.h"
 #include "mixer.h"
 #include "helper.h"
-#include "mixer_quirks.h"
 #include "power.h"
 
 #define MAX_ID_ELEMS	256
@@ -125,9 +124,8 @@ check_mapped_name(const struct usbmix_name_map *p, char *buf, int buflen)
 	return len < 0 ? buflen : len;
 }
 
-/* ignore the error value if ignore_ctl_error flag is set */
 #define filter_error(cval, err) \
-	((cval)->head.mixer->ignore_ctl_error ? 0 : (err))
+	(err)
 
 /* check whether the control should be ignored */
 static inline int
@@ -436,10 +434,9 @@ int snd_usb_get_cur_mix_value(struct usb_mixer_elem_info *cval,
 	}
 	err = get_cur_mix_raw(cval, channel, value);
 	if (err < 0) {
-		if (!cval->head.mixer->ignore_ctl_error)
-			usb_audio_dbg(cval->head.mixer->chip,
-				"cannot get current value for control %d ch %d: err = %d\n",
-				      cval->control, channel, err);
+		usb_audio_dbg(cval->head.mixer->chip,
+			"cannot get current value for control %d ch %d: err = %d\n",
+					cval->control, channel, err);
 		return err;
 	}
 	cval->cached |= BIT(channel);
@@ -1070,143 +1067,6 @@ void snd_usb_mixer_elem_free(struct snd_kcontrol *kctl)
  * interface to ALSA control for feature/mixer units
  */
 
-/* volume control quirks */
-static void volume_control_quirks(struct usb_mixer_elem_info *cval,
-				  struct snd_kcontrol *kctl)
-{
-	struct snd_usb_audio *chip = cval->head.mixer->chip;
-
-	if (chip->quirk_flags & QUIRK_FLAG_MIC_RES_384) {
-		if (!strcmp(kctl->id.name, "Mic Capture Volume")) {
-			usb_audio_info(chip,
-				"set resolution quirk: cval->res = 384\n");
-			cval->res = 384;
-		}
-	} else if (chip->quirk_flags & QUIRK_FLAG_MIC_RES_16) {
-		if (!strcmp(kctl->id.name, "Mic Capture Volume")) {
-			usb_audio_info(chip,
-				"set resolution quirk: cval->res = 16\n");
-			cval->res = 16;
-		}
-	}
-
-	switch (chip->usb_id) {
-	case USB_ID(0x0763, 0x2030): /* M-Audio Fast Track C400 */
-	case USB_ID(0x0763, 0x2031): /* M-Audio Fast Track C600 */
-		if (strcmp(kctl->id.name, "Effect Duration") == 0) {
-			cval->min = 0x0000;
-			cval->max = 0xffff;
-			cval->res = 0x00e6;
-			break;
-		}
-		if (strcmp(kctl->id.name, "Effect Volume") == 0 ||
-		    strcmp(kctl->id.name, "Effect Feedback Volume") == 0) {
-			cval->min = 0x00;
-			cval->max = 0xff;
-			break;
-		}
-		if (strstr(kctl->id.name, "Effect Return") != NULL) {
-			cval->min = 0xb706;
-			cval->max = 0xff7b;
-			cval->res = 0x0073;
-			break;
-		}
-		if ((strstr(kctl->id.name, "Playback Volume") != NULL) ||
-			(strstr(kctl->id.name, "Effect Send") != NULL)) {
-			cval->min = 0xb5fb; /* -73 dB = 0xb6ff */
-			cval->max = 0xfcfe;
-			cval->res = 0x0073;
-		}
-		break;
-
-	case USB_ID(0x0763, 0x2081): /* M-Audio Fast Track Ultra 8R */
-	case USB_ID(0x0763, 0x2080): /* M-Audio Fast Track Ultra */
-		if (strcmp(kctl->id.name, "Effect Duration") == 0) {
-			usb_audio_info(chip,
-				       "set quirk for FTU Effect Duration\n");
-			cval->min = 0x0000;
-			cval->max = 0x7f00;
-			cval->res = 0x0100;
-			break;
-		}
-		if (strcmp(kctl->id.name, "Effect Volume") == 0 ||
-		    strcmp(kctl->id.name, "Effect Feedback Volume") == 0) {
-			usb_audio_info(chip,
-				       "set quirks for FTU Effect Feedback/Volume\n");
-			cval->min = 0x00;
-			cval->max = 0x7f;
-			break;
-		}
-		break;
-
-	case USB_ID(0x0d8c, 0x0103):
-		if (!strcmp(kctl->id.name, "PCM Playback Volume")) {
-			usb_audio_info(chip,
-				 "set volume quirk for CM102-A+/102S+\n");
-			cval->min = -256;
-		}
-		break;
-
-	case USB_ID(0x045e, 0x070f): /* MS LifeChat LX-3000 Headset */
-		if (!strcmp(kctl->id.name, "Speaker Playback Volume")) {
-			usb_audio_info(chip,
-				"set volume quirk for MS LifeChat LX-3000\n");
-			cval->res = 192;
-		}
-		break;
-
-	case USB_ID(0x0471, 0x0101):
-	case USB_ID(0x0471, 0x0104):
-	case USB_ID(0x0471, 0x0105):
-	case USB_ID(0x0672, 0x1041):
-	/* quirk for UDA1321/N101.
-	 * note that detection between firmware 2.1.1.7 (N101)
-	 * and later 2.1.1.21 is not very clear from datasheets.
-	 * I hope that the min value is -15360 for newer firmware --jk
-	 */
-		if (!strcmp(kctl->id.name, "PCM Playback Volume") &&
-		    cval->min == -15616) {
-			usb_audio_info(chip,
-				 "set volume quirk for UDA1321/N101 chip\n");
-			cval->max = -256;
-		}
-		break;
-
-	case USB_ID(0x046d, 0x09a4):
-		if (!strcmp(kctl->id.name, "Mic Capture Volume")) {
-			usb_audio_info(chip,
-				"set volume quirk for QuickCam E3500\n");
-			cval->min = 6080;
-			cval->max = 8768;
-			cval->res = 192;
-		}
-		break;
-
-	case USB_ID(0x0495, 0x3042): /* ESS Technology Asus USB DAC */
-		if ((strstr(kctl->id.name, "Playback Volume") != NULL) ||
-			strstr(kctl->id.name, "Capture Volume") != NULL) {
-			cval->min >>= 8;
-			cval->max = 0;
-			cval->res = 1;
-		}
-		break;
-	case USB_ID(0x3302, 0x12db): /* MOONDROP Quark2 */
-		if (!strcmp(kctl->id.name, "PCM Playback Volume")) {
-			usb_audio_info(chip,
-				"set volume quirk for MOONDROP Quark2\n");
-			cval->min = -14208; /* Mute under it */
-		}
-		break;
-	case USB_ID(0x12d1, 0x3a07): /* Huawei Technologies Co., Ltd. CM-Q3 */
-		if (!strcmp(kctl->id.name, "PCM Playback Volume")) {
-			usb_audio_info(chip,
-				       "set volume quirk for Huawei Technologies Co., Ltd. CM-Q3\n");
-			cval->min = -11264; /* Mute under it */
-		}
-		break;
-	}
-}
-
 /* forcibly initialize the current mixer value; if GET_CUR fails, set to
  * the minimum as default
  */
@@ -1217,11 +1077,10 @@ static void init_cur_mix_raw(struct usb_mixer_elem_info *cval, int ch, int idx)
 	err = snd_usb_get_cur_mix_value(cval, ch, idx, &val);
 	if (!err)
 		return;
-	if (!cval->head.mixer->ignore_ctl_error)
-		usb_audio_warn(cval->head.mixer->chip,
-			       "%d:%d: failed to get current value for ch %d (%d)\n",
-			       cval->head.id, mixer_ctrl_intf(cval->head.mixer),
-			       ch, err);
+	usb_audio_warn(cval->head.mixer->chip,
+				"%d:%d: failed to get current value for ch %d (%d)\n",
+				cval->head.id, mixer_ctrl_intf(cval->head.mixer),
+				ch, err);
 	snd_usb_set_cur_mix_value(cval, ch, idx, cval->min);
 }
 
@@ -1313,9 +1172,6 @@ static int get_min_max_with_quirks(struct usb_mixer_elem_info *cval,
 no_res_check:
 		cval->initialized = 1;
 	}
-
-	if (kctl)
-		volume_control_quirks(cval, kctl);
 
 	/* USB descriptions contain the dB scale in 1/256 dB unit
 	 * while ALSA TLV contains in 1/100 dB unit
@@ -1809,8 +1665,6 @@ static void __build_feature_ctl(struct usb_mixer_interface *mixer,
 		}
 	}
 
-	snd_usb_mixer_fu_apply_quirk(mixer, cval, unitid, kctl);
-
 	range = (cval->max - cval->min) / cval->res;
 	/*
 	 * There are definitely devices with a range of ~20,000, so let's be
@@ -2039,22 +1893,7 @@ static int parse_audio_feature_unit(struct mixer_build *state, int unitid,
 		return err;
 
 	master_bits = snd_usb_combine_bytes(bmaControls, csize);
-	/* master configuration quirks */
-	switch (state->chip->usb_id) {
-	case USB_ID(0x08bb, 0x2702):
-		usb_audio_info(state->chip,
-			       "usbmixer: master volume quirk for PCM2702 chip\n");
-		/* disable non-functional volume control */
-		master_bits &= ~UAC_CONTROL_BIT(UAC_FU_VOLUME);
-		break;
-	case USB_ID(0x1130, 0xf211):
-		usb_audio_info(state->chip,
-			       "usbmixer: volume control quirk for Tenx TP6911 Audio Headset\n");
-		/* disable non-functional volume control */
-		channels = 0;
-		break;
-
-	}
+	/* master configuration s */
 
 	if (state->mixer->protocol == UAC_VERSION_1) {
 		/* check all control types */
@@ -3171,12 +3010,6 @@ static int snd_usb_mixer_controls_badd(struct usb_mixer_interface *mixer,
 		"UAC3 BADD profile 0x%x: detected c_chmask=%d p_chmask=%d\n",
 		badd_profile, c_chmask, p_chmask);
 
-	/* check the mapping table */
-	for (map = uac3_badd_usbmix_ctl_maps; map->id; map++) {
-		if (map->id == badd_profile)
-			break;
-	}
-
 	if (!map->id)
 		return -EINVAL;
 
@@ -3416,9 +3249,8 @@ static void snd_usb_mixer_proc_read(struct snd_info_entry *entry,
 
 	list_for_each_entry(mixer, &chip->mixer_list, list) {
 		snd_iprintf(buffer,
-			"USB Mixer: usb_id=0x%08x, ctrlif=%i, ctlerr=%i\n",
-				chip->usb_id, mixer_ctrl_intf(mixer),
-				mixer->ignore_ctl_error);
+			"USB Mixer: usb_id=0x%08x, ctrlif=%i\n",
+				chip->usb_id, mixer_ctrl_intf(mixer));
 		snd_iprintf(buffer, "Card: %s\n", chip->card->longname);
 		for (unitid = 0; unitid < MAX_ID_ELEMS; unitid++) {
 			for_each_mixer_elem(list, mixer, unitid) {
@@ -3524,9 +3356,7 @@ static void snd_usb_mixer_interrupt(struct urb *urb)
 				UAC1_STATUS_TYPE_ORIG_AUDIO_CONTROL_IF)
 				continue;
 
-			if (status->bStatusType & UAC1_STATUS_TYPE_MEM_CHANGED)
-				snd_usb_mixer_rc_memory_change(mixer, status->bOriginator);
-			else
+			if (!(status->bStatusType & UAC1_STATUS_TYPE_MEM_CHANGED))
 				snd_usb_mixer_notify_id(mixer, status->bOriginator);
 		}
 	} else { /* UAC_VERSION_2 */
@@ -3602,7 +3432,6 @@ int snd_usb_create_mixer(struct snd_usb_audio *chip, int ctrlif)
 	if (!mixer)
 		return -ENOMEM;
 	mixer->chip = chip;
-	mixer->ignore_ctl_error = !!(chip->quirk_flags & QUIRK_FLAG_IGNORE_CTL_ERROR);
 	mixer->id_elems = kcalloc(MAX_ID_ELEMS, sizeof(*mixer->id_elems),
 				  GFP_KERNEL);
 	if (!mixer->id_elems) {
@@ -3636,10 +3465,6 @@ int snd_usb_create_mixer(struct snd_usb_audio *chip, int ctrlif)
 	}
 
 	err = snd_usb_mixer_status_create(mixer);
-	if (err < 0)
-		goto _error;
-
-	err = snd_usb_mixer_apply_create_quirk(mixer);
 	if (err < 0)
 		goto _error;
 
@@ -3745,8 +3570,6 @@ int snd_usb_mixer_resume(struct usb_mixer_interface *mixer)
 			}
 		}
 	}
-
-	snd_usb_mixer_resume_quirk(mixer);
 
 	return snd_usb_mixer_activate(mixer);
 }

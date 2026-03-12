@@ -16,7 +16,6 @@
 
 #include "usbaudio.h"
 #include "card.h"
-#include "quirks.h"
 #include "endpoint.h"
 #include "helper.h"
 #include "pcm.h"
@@ -175,34 +174,6 @@ snd_usb_find_substream_format(struct snd_usb_substream *subs,
 }
 EXPORT_SYMBOL_GPL(snd_usb_find_substream_format);
 
-bool snd_usb_pcm_has_fixed_rate(struct snd_usb_substream *subs)
-{
-	const struct audioformat *fp;
-	struct snd_usb_audio *chip;
-	int rate = -1;
-
-	if (!subs)
-		return false;
-	chip = subs->stream->chip;
-	if (!(chip->quirk_flags & QUIRK_FLAG_FIXED_RATE))
-		return false;
-	list_for_each_entry(fp, &subs->fmt_list, list) {
-		if (fp->rates & SNDRV_PCM_RATE_CONTINUOUS)
-			return false;
-		if (fp->nr_rates < 1)
-			continue;
-		if (fp->nr_rates > 1)
-			return false;
-		if (rate < 0) {
-			rate = fp->rate_table[0];
-			continue;
-		}
-		if (rate != fp->rate_table[0])
-			return false;
-	}
-	return true;
-}
-
 static int init_pitch_v1(struct snd_usb_audio *chip, int ep)
 {
 	struct usb_device *dev = chip->dev;
@@ -335,7 +306,6 @@ int snd_usb_audioformat_set_sync_ep(struct snd_usb_audio *chip,
 	struct usb_interface_descriptor *altsd;
 	unsigned int ep, attr, sync_attr;
 	bool is_playback;
-	int err;
 
 	if (fmt->sync_ep)
 		return 0; /* already set up */
@@ -344,10 +314,6 @@ int snd_usb_audioformat_set_sync_ep(struct snd_usb_audio *chip,
 	if (!alts)
 		return 0;
 	altsd = get_iface_desc(alts);
-
-	err = snd_usb_parse_implicit_fb_quirk(chip, fmt, alts);
-	if (err > 0)
-		return 0; /* matched */
 
 	/*
 	 * Generic sync EP handling
@@ -485,14 +451,13 @@ int snd_usb_hw_params(struct snd_usb_substream *subs,
 	struct snd_usb_audio *chip = subs->stream->chip;
 	const struct audioformat *fmt;
 	const struct audioformat *sync_fmt;
-	bool fixed_rate, sync_fixed_rate;
+	bool fixed_rate = false, sync_fixed_rate;
 	int ret;
 
 	ret = snd_media_start_pipeline(subs);
 	if (ret)
 		return ret;
 
-	fixed_rate = snd_usb_pcm_has_fixed_rate(subs);
 	fmt = find_substream_format(subs, hw_params);
 	if (!fmt) {
 		usb_audio_dbg(chip,
@@ -695,8 +660,6 @@ static int snd_usb_pcm_prepare(struct snd_pcm_substream *substream)
 	ret = snd_usb_endpoint_prepare(chip, subs->data_endpoint);
 	if (ret < 0)
 		return ret;
-	else if (ret > 0)
-		snd_usb_set_format_quirk(subs, subs->cur_audiofmt);
 	ret = 0;
 
 	/* reset the pointer */
@@ -1344,8 +1307,7 @@ static void retire_capture_urb(struct snd_usb_substream *subs,
 			subs->stream_offset_adj -= adj;
 		}
 		frames = bytes / stride;
-		if (!subs->txfr_quirk)
-			bytes = frames * stride;
+		bytes = frames * stride;
 		if (bytes % (runtime->sample_bits >> 3) != 0) {
 			int oldbytes = bytes;
 			bytes = frames * stride;
@@ -1491,32 +1453,6 @@ static void copy_to_urb(struct snd_usb_substream *subs, struct urb *urb,
 	urb_ctx_queue_advance(subs, urb, bytes);
 }
 
-static unsigned int copy_to_urb_quirk(struct snd_usb_substream *subs,
-				      struct urb *urb, int stride,
-				      unsigned int bytes)
-{
-	__le32 packet_length;
-	int i;
-
-	/* Put __le32 length descriptor at start of each packet. */
-	for (i = 0; i < urb->number_of_packets; i++) {
-		unsigned int length = urb->iso_frame_desc[i].length;
-		unsigned int offset = urb->iso_frame_desc[i].offset;
-
-		packet_length = cpu_to_le32(length);
-		offset += i * sizeof(packet_length);
-		urb->iso_frame_desc[i].offset = offset;
-		urb->iso_frame_desc[i].length += sizeof(packet_length);
-		memcpy(urb->transfer_buffer + offset,
-		       &packet_length, sizeof(packet_length));
-		copy_to_urb(subs, urb, offset + sizeof(packet_length),
-			    stride, length);
-	}
-	/* Adjust transfer size accordingly. */
-	bytes += urb->number_of_packets * sizeof(packet_length);
-	return bytes;
-}
-
 static int prepare_playback_urb(struct snd_usb_substream *subs,
 				struct urb *urb,
 				bool in_stream_lock)
@@ -1607,11 +1543,7 @@ static int prepare_playback_urb(struct snd_usb_substream *subs,
 				    subs->cur_audiofmt->dsd_bitrev)) {
 			fill_playback_urb_dsd_bitrev(subs, urb, bytes);
 		} else {
-			/* usual PCM */
-			if (!subs->tx_length_quirk)
-				copy_to_urb(subs, urb, 0, stride, bytes);
-			else
-				bytes = copy_to_urb_quirk(subs, urb, stride, bytes);
+			copy_to_urb(subs, urb, 0, stride, bytes);
 			/* bytes is now amount of outgoing data */
 		}
 

@@ -18,7 +18,6 @@
 #include "usbaudio.h"
 #include "card.h"
 #include "proc.h"
-#include "quirks.h"
 #include "endpoint.h"
 #include "pcm.h"
 #include "helper.h"
@@ -89,8 +88,6 @@ static void snd_usb_init_substream(struct snd_usb_stream *as,
 	subs->stream = as;
 	subs->direction = stream;
 	subs->dev = as->chip->dev;
-	subs->txfr_quirk = !!(as->chip->quirk_flags & QUIRK_FLAG_ALIGN_TRANSFER);
-	subs->tx_length_quirk = !!(as->chip->quirk_flags & QUIRK_FLAG_TX_LENGTH);
 	subs->speed = snd_usb_get_speed(subs->dev);
 	subs->pkt_offset_adj = 0;
 	subs->stream_offset_adj = 0;
@@ -718,7 +715,7 @@ static struct audioformat *
 snd_usb_get_audioformat_uac12(struct snd_usb_audio *chip,
 			      struct usb_host_interface *alts,
 			      int protocol, int iface_no, int altset_idx,
-			      int altno, int stream, int bm_quirk)
+			      int altno, int stream)
 {
 	struct usb_device *dev = chip->dev;
 	struct uac_format_type_i_continuous_descriptor *fmt;
@@ -838,11 +835,8 @@ found_clock:
 	 * packet size, but is actually a mislabeled two-channel
 	 * setting; ignore it.
 	 *
-	 * Part 2: analyze quirk flag and format
+	 * Part 2: format
 	 */
-	if (bm_quirk && fmt->bNrChannels == 1 && fmt->bSubframeSize == 2)
-		return NULL;
-
 	fp = audio_format_alloc_init(chip, alts, protocol, iface_no,
 				     altset_idx, altno, num_channels, clock);
 	if (!fp)
@@ -850,9 +844,6 @@ found_clock:
 
 	fp->attributes = parse_uac_endpoint_attributes(chip, alts, protocol,
 						       iface_no);
-
-	/* some quirks for attributes here */
-	snd_usb_audioformat_attributes_quirk(chip, fp, stream);
 
 	/* ok, let's parse further... */
 	if (snd_usb_parse_audio_format(chip, fp, format,
@@ -1162,18 +1153,6 @@ static int __snd_usb_parse_audio_interface(struct snd_usb_audio *chip,
 			SNDRV_PCM_STREAM_CAPTURE : SNDRV_PCM_STREAM_PLAYBACK;
 		altno = altsd->bAlternateSetting;
 
-		if (snd_usb_apply_interface_quirk(chip, iface_no, altno))
-			continue;
-
-		/*
-		 * Roland audio streaming interfaces are marked with protocols
-		 * 0/1/2, but are UAC 1 compatible.
-		 */
-		if (USB_ID_VENDOR(chip->usb_id) == 0x0582 &&
-		    altsd->bInterfaceClass == USB_CLASS_VENDOR_SPEC &&
-		    protocol <= 2)
-			protocol = UAC_VERSION_1;
-
 		switch (protocol) {
 		default:
 			dev_dbg(&dev->dev, "%u:%d: unknown interface protocol %#02x, assuming v1\n",
@@ -1182,27 +1161,10 @@ static int __snd_usb_parse_audio_interface(struct snd_usb_audio *chip,
 			fallthrough;
 		case UAC_VERSION_1:
 		case UAC_VERSION_2: {
-			int bm_quirk = 0;
-
-			/*
-			 * Blue Microphones workaround: The last altsetting is
-			 * identical with the previous one, except for a larger
-			 * packet size, but is actually a mislabeled two-channel
-			 * setting; ignore it.
-			 *
-			 * Part 1: prepare quirk flag
-			 */
-			if (altno == 2 && num == 3 &&
-			    fp && fp->altsetting == 1 && fp->channels == 1 &&
-			    fp->formats == SNDRV_PCM_FMTBIT_S16_LE &&
-			    protocol == UAC_VERSION_1 &&
-			    le16_to_cpu(get_endpoint(alts, 0)->wMaxPacketSize) ==
-							fp->maxpacksize * 2)
-				bm_quirk = 1;
 
 			fp = snd_usb_get_audioformat_uac12(chip, alts, protocol,
 							   iface_no, i, altno,
-							   stream, bm_quirk);
+							   stream);
 			break;
 		}
 		case UAC_VERSION_3:
@@ -1256,8 +1218,7 @@ static int __snd_usb_parse_audio_interface(struct snd_usb_audio *chip,
 		}
 
 		set_iface_first = false;
-		if (protocol == UAC_VERSION_1 ||
-		    (chip->quirk_flags & QUIRK_FLAG_SET_IFACE_FIRST))
+		if (protocol == UAC_VERSION_1)
 			set_iface_first = true;
 
 		/* try to set the interface... */

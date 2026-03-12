@@ -19,7 +19,6 @@
 #include "endpoint.h"
 #include "pcm.h"
 #include "clock.h"
-#include "quirks.h"
 
 enum {
 	EP_STATE_STOPPED,
@@ -258,21 +257,11 @@ static void retire_inbound_urb(struct snd_usb_endpoint *ep,
 	struct urb *urb = urb_ctx->urb;
 	struct snd_usb_endpoint *sync_sink;
 
-	if (unlikely(ep->skip_packets > 0)) {
-		ep->skip_packets--;
-		return;
-	}
-
 	sync_sink = READ_ONCE(ep->sync_sink);
 	if (sync_sink)
 		snd_usb_handle_sync_urb(sync_sink, ep, urb);
 
 	call_retire_callback(ep, urb);
-}
-
-static inline bool has_tx_length_quirk(struct snd_usb_audio *chip)
-{
-	return chip->quirk_flags & QUIRK_FLAG_TX_LENGTH;
 }
 
 static void prepare_silent_urb(struct snd_usb_endpoint *ep,
@@ -283,10 +272,6 @@ static void prepare_silent_urb(struct snd_usb_endpoint *ep,
 	unsigned int extra = 0;
 	__le32 packet_length;
 	int i;
-
-	/* For tx_length_quirk, put packet length at start of packet */
-	if (has_tx_length_quirk(ep->chip))
-		extra = sizeof(packet_length);
 
 	for (i = 0; i < ctx->packets; ++i) {
 		unsigned int offset;
@@ -928,8 +913,6 @@ retry:
 		return err;
 	}
 
-	if (chip->quirk_flags & QUIRK_FLAG_IFACE_DELAY)
-		msleep(50);
 	ep->iface_ref->altset = altset;
 	return 0;
 }
@@ -946,8 +929,7 @@ void snd_usb_endpoint_close(struct snd_usb_audio *chip,
 	usb_audio_dbg(chip, "Closing EP 0x%x (count %d)\n",
 		      ep->ep_num, ep->opened);
 
-	if (!--ep->iface_ref->opened &&
-		!(chip->quirk_flags & QUIRK_FLAG_IFACE_SKIP_CLOSE))
+	if (!--ep->iface_ref->opened)
 		endpoint_set_interface(chip, ep, false);
 
 	if (!--ep->opened) {
@@ -1091,8 +1073,6 @@ static int data_ep_set_params(struct snd_usb_endpoint *ep)
 	unsigned int max_urbs, i;
 	const struct audioformat *fmt = ep->cur_audiofmt;
 	int frame_bits = ep->cur_frame_bytes * 8;
-	int tx_length_quirk = (has_tx_length_quirk(chip) &&
-			       usb_pipeout(ep->pipe));
 
 	usb_audio_dbg(chip, "Setting params for data EP 0x%x, pipe 0x%x\n",
 		      ep->ep_num, ep->pipe);
@@ -1143,16 +1123,11 @@ static int data_ep_set_params(struct snd_usb_endpoint *ep)
 	 */
 	maxsize = (((ep->freqmax << ep->datainterval) + 0xffff) >> 16) *
 			 (frame_bits >> 3);
-	if (tx_length_quirk)
-		maxsize += sizeof(__le32); /* Space for length descriptor */
 	/* but wMaxPacketSize might reduce this */
 	if (ep->maxpacksize && ep->maxpacksize < maxsize) {
 		/* whatever fits into a max. size packet */
 		unsigned int data_maxsize = maxsize = ep->maxpacksize;
 
-		if (tx_length_quirk)
-			/* Need to remove the length descriptor to calc freq */
-			data_maxsize -= sizeof(__le32);
 		ep->freqmax = (data_maxsize / (frame_bits >> 3))
 				<< (16 - ep->datainterval);
 	}
@@ -1472,9 +1447,7 @@ int snd_usb_endpoint_prepare(struct snd_usb_audio *chip,
 	 * to be set up before parameter setups
 	 */
 	iface_first = ep->cur_audiofmt->protocol == UAC_VERSION_1;
-	/* Workaround for devices that require the interface setup at first like UAC1 */
-	if (chip->quirk_flags & QUIRK_FLAG_SET_IFACE_FIRST)
-		iface_first = true;
+
 	if (iface_first) {
 		err = endpoint_set_interface(chip, ep, true);
 		if (err < 0)
@@ -1486,10 +1459,6 @@ int snd_usb_endpoint_prepare(struct snd_usb_audio *chip,
 		return err;
 
 	err = init_sample_rate(chip, ep);
-	if (err < 0)
-		return err;
-
-	err = snd_usb_select_mode_quirk(chip, ep->cur_audiofmt);
 	if (err < 0)
 		return err;
 
@@ -1567,8 +1536,6 @@ int snd_usb_endpoint_start(struct snd_usb_endpoint *ep)
 	ep->phase = 0;
 	ep->sample_accum = 0;
 
-	snd_usb_endpoint_start_quirk(ep);
-
 	/*
 	 * If this endpoint has a data endpoint as implicit feedback source,
 	 * don't start the urbs here. Instead, mark them all as available,
@@ -1579,8 +1546,7 @@ int snd_usb_endpoint_start(struct snd_usb_endpoint *ep)
 	if (!ep_state_update(ep, EP_STATE_STOPPED, EP_STATE_RUNNING))
 		goto __error;
 
-	if (snd_usb_endpoint_implicit_feedback_sink(ep) &&
-	    !(ep->chip->quirk_flags & QUIRK_FLAG_PLAYBACK_FIRST)) {
+	if (snd_usb_endpoint_implicit_feedback_sink(ep)) {
 		usb_audio_dbg(ep->chip, "No URB submission due to implicit fb sync\n");
 		i = 0;
 		goto fill_rest;
@@ -1677,13 +1643,6 @@ void snd_usb_endpoint_stop(struct snd_usb_endpoint *ep, bool keep_pending)
 		stop_urbs(ep, false, keep_pending);
 		if (ep->clock_ref)
 			atomic_dec(&ep->clock_ref->locked);
-
-		if (ep->chip->quirk_flags & QUIRK_FLAG_FORCE_IFACE_RESET &&
-		    usb_pipeout(ep->pipe)) {
-			ep->need_prepare = true;
-			if (ep->iface_ref)
-				ep->iface_ref->need_setup = true;
-		}
 	}
 }
 
@@ -1835,17 +1794,7 @@ static void snd_usb_handle_sync_urb(struct snd_usb_endpoint *ep,
 	if (f == 0)
 		return;
 
-	if (unlikely(sender->tenor_fb_quirk)) {
-		/*
-		 * Devices based on Tenor 8802 chipsets (TEAC UD-H01
-		 * and others) sometimes change the feedback value
-		 * by +/- 0x1.0000.
-		 */
-		if (f < ep->freqn - 0x8000)
-			f += 0xf000;
-		else if (f > ep->freqn + 0x8000)
-			f -= 0xf000;
-	} else if (unlikely(ep->freqshift == INT_MIN)) {
+	if (unlikely(ep->freqshift == INT_MIN)) {
 		/*
 		 * The first time we see a feedback value, determine its format
 		 * by shifting it left or right until it matches the nominal

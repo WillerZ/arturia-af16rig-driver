@@ -8,7 +8,6 @@
 #include <linux/usb/audio.h>
 #include <linux/usb/audio-v2.h>
 #include <linux/usb/audio-v3.h>
-#include <linux/usb/midi.h>
 #include "usbaudio.h"
 #include "helper.h"
 
@@ -232,15 +231,6 @@ static bool validate_uac3_power_domain_unit(const void *p,
 	return d->bLength >= sizeof(*d) + d->bNrEntities + 2;
 }
 
-static bool validate_midi_out_jack(const void *p,
-				   const struct usb_desc_validator *v)
-{
-	const struct usb_midi_out_jack_descriptor *d = p;
-
-	return d->bLength >= sizeof(*d) &&
-		d->bLength >= sizeof(*d) + d->bNrInputPins * 2;
-}
-
 #define FIXED(p, t, s) { .protocol = (p), .type = (t), .size = sizeof(s) }
 #define FUNC(p, t, f) { .protocol = (p), .type = (t), .func = (f) }
 
@@ -305,16 +295,6 @@ static const struct usb_desc_validator audio_validators[] = {
 	{ } /* terminator */
 };
 
-static const struct usb_desc_validator midi_validators[] = {
-	FIXED(UAC_VERSION_ALL, USB_MS_HEADER,
-	      struct usb_ms_header_descriptor),
-	FIXED(UAC_VERSION_ALL, USB_MS_MIDI_IN_JACK,
-	      struct usb_midi_in_jack_descriptor),
-	FUNC(UAC_VERSION_ALL, USB_MS_MIDI_OUT_JACK,
-	     validate_midi_out_jack),
-	{ } /* terminator */
-};
-
 
 /* Validate the given unit descriptor, return true if it's OK */
 static bool validate_desc(unsigned char *hdr, int protocol,
@@ -345,20 +325,6 @@ bool snd_usb_validate_audio_desc(void *p, int protocol)
 	valid = validate_desc(p, protocol, audio_validators);
 	if (!valid && snd_usb_skip_validation) {
 		print_hex_dump(KERN_ERR, "USB-audio: buggy audio desc: ",
-			       DUMP_PREFIX_NONE, 16, 1, c, c[0], true);
-		valid = true;
-	}
-	return valid;
-}
-
-bool snd_usb_validate_midi_desc(void *p)
-{
-	unsigned char *c = p;
-	bool valid;
-
-	valid = validate_desc(p, UAC_VERSION_1, midi_validators);
-	if (!valid && snd_usb_skip_validation) {
-		print_hex_dump(KERN_ERR, "USB-audio: buggy midi desc: ",
 			       DUMP_PREFIX_NONE, 16, 1, c, c[0], true);
 		valid = true;
 	}
