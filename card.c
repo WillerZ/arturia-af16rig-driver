@@ -64,7 +64,9 @@ static bool enable[SNDRV_CARDS] = SNDRV_DEFAULT_ENABLE_PNP;/* Enable this card *
 static int vid[SNDRV_CARDS] = { [0 ... (SNDRV_CARDS-1)] = -1 };
 static int pid[SNDRV_CARDS] = { [0 ... (SNDRV_CARDS-1)] = -1 };
 static int device_setup[SNDRV_CARDS]; /* device parameter for this card */
+/* Begin AF16Rig Patch */
 static bool autoclock = false;
+/* End AF16Rig Patch */
 static bool lowlatency = true;
 static bool implicit_fb[SNDRV_CARDS];
 
