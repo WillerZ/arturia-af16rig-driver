@@ -1,6 +1,24 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #ifndef __USBAUDIO_H
 #define __USBAUDIO_H
+
+/* Fix symbol clashes for Af16rig driver */
+
+#define snd_usb_register_platform_ops af16rig_register_platform_ops 
+#define snd_usb_unregister_platform_ops a616rig_unregister_platform_ops
+#define snd_usb_rediscover_devices a616rig_rediscover_devices
+#define snd_usb_find_suppported_substream a616rig_find_suppported_substream
+#define snd_usb_lock_shutdown a616rig_lock_shutdown
+#define snd_usb_unlock_shutdown a616rig_unlock_shutdown
+#define snd_usb_autoresume a616rig_autoresume
+#define snd_usb_autosuspend a616rig_autosuspend
+#define snd_usb_endpoint_prepare a616rig_endpoint_prepare
+#define snd_usb_find_csint_desc a616rig_find_csint_desc
+#define snd_usb_find_format a616rig_find_format
+#define snd_usb_find_substream_format a616rig_find_substream_format
+#define snd_usb_hw_params a616rig_hw_params
+#define snd_usb_hw_free  a616rig_hw_free
+
 /*
  *   (Tentative) USB Audio Driver for ALSA
  *
