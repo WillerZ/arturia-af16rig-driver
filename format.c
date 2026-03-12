@@ -122,7 +122,7 @@ static u64 parse_audio_format_i_type(struct snd_usb_audio *chip,
 		}
 	}
 	if (format & BIT(UAC_FORMAT_TYPE_I_PCM8)) {
-			pcm_formats |= SNDRV_PCM_FMTBIT_U8;
+		pcm_formats |= SNDRV_PCM_FMTBIT_U8;
 	}
 	if (format & BIT(UAC_FORMAT_TYPE_I_IEEE_FLOAT))
 		pcm_formats |= SNDRV_PCM_FMTBIT_FLOAT_LE;
@@ -150,6 +150,10 @@ static void set_rate_table_min_max(struct audioformat *fp)
 	fp->rates = 0;
 	for (i = 0; i < fp->nr_rates; i++) {
 		rate = fp->rate_table[i];
+		/* Begin AF16Rig Patch */
+		if (rate < 44100 || rate > 48000)
+			continue;
+		/* End AF16Rig Patch */
 		fp->rate_min = min(fp->rate_min, rate);
 		fp->rate_max = max(fp->rate_max, rate);
 		fp->rates |= snd_pcm_rate_to_rate_bit(rate);
@@ -395,7 +399,7 @@ static int parse_audio_format_i(struct snd_usb_audio *chip,
 	}
 
 	if (fmt_type == UAC_FORMAT_TYPE_III) {
-			pcm_format = SNDRV_PCM_FORMAT_S16_LE;
+		pcm_format = SNDRV_PCM_FORMAT_S16_LE;
 		fp->formats = pcm_format_to_bits(pcm_format);
 	} else {
 		fp->formats = parse_audio_format_i_type(chip, fp, format, _fmt);

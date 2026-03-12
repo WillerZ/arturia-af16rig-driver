@@ -1131,6 +1131,12 @@ static int __snd_usb_parse_audio_interface(struct snd_usb_audio *chip,
 			SNDRV_PCM_STREAM_CAPTURE : SNDRV_PCM_STREAM_PLAYBACK;
 		altno = altsd->bAlternateSetting;
 
+		/* Begin AF16Rig Patch */
+		if (chip->usb_id == 0x1c75af20 && altno != 1) {
+			continue;
+		}
+		/* End AF16Rig Patch */
+
 		switch (protocol) {
 		default:
 			dev_dbg(&dev->dev, "%u:%d: unknown interface protocol %#02x, assuming v1\n",
