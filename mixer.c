@@ -51,6 +51,7 @@
 
 #define MAX_ID_ELEMS	256
 
+#define filter_error(cval, err) (err)
 struct usb_audio_term {
 	int id;
 	int type;
@@ -58,8 +59,6 @@ struct usb_audio_term {
 	unsigned int chconfig;
 	int name;
 };
-
-struct usbmix_name_map;
 
 struct mixer_build {
 	struct snd_usb_audio *chip;
@@ -69,8 +68,6 @@ struct mixer_build {
 	DECLARE_BITMAP(unitbitmap, MAX_ID_ELEMS);
 	DECLARE_BITMAP(termbitmap, MAX_ID_ELEMS);
 	struct usb_audio_term oterm;
-	const struct usbmix_name_map *map;
-	const struct usbmix_selector_map *selector_map;
 };
 
 /*E-mu 0202/0404/0204 eXtension Unit(XU) control*/
@@ -88,83 +85,6 @@ enum {
 	USB_XU_DIGITAL_FORMAT_SELECTOR = 0x01,	/* the spdif format */
 	USB_XU_SOFT_LIMIT_SELECTOR = 0x03	/* soft limiter */
 };
-
-/*
- * manual mapping of mixer names
- * if the mixer topology is too complicated and the parsed names are
- * ambiguous, add the entries in usbmixer_maps.c.
- */
-#include "mixer_maps.c"
-
-static const struct usbmix_name_map *
-find_map(const struct usbmix_name_map *p, int unitid, int control)
-{
-	if (!p)
-		return NULL;
-
-	for (; p->id; p++) {
-		if (p->id == unitid &&
-		    (!control || !p->control || control == p->control))
-			return p;
-	}
-	return NULL;
-}
-
-/* get the mapped name if the unit matches */
-static int
-check_mapped_name(const struct usbmix_name_map *p, char *buf, int buflen)
-{
-	int len;
-
-	if (!p || !p->name)
-		return 0;
-
-	buflen--;
-	len = strscpy(buf, p->name, buflen);
-	return len < 0 ? buflen : len;
-}
-
-#define filter_error(cval, err) \
-	(err)
-
-/* check whether the control should be ignored */
-static inline int
-check_ignored_ctl(const struct usbmix_name_map *p)
-{
-	if (!p || p->name || p->dB)
-		return 0;
-	return 1;
-}
-
-/* dB mapping */
-static inline void check_mapped_dB(const struct usbmix_name_map *p,
-				   struct usb_mixer_elem_info *cval)
-{
-	if (p && p->dB) {
-		cval->dBmin = p->dB->min;
-		cval->dBmax = p->dB->max;
-		cval->min_mute = p->dB->min_mute;
-		cval->initialized = 1;
-	}
-}
-
-/* get the mapped selector source name */
-static int check_mapped_selector_name(struct mixer_build *state, int unitid,
-				      int index, char *buf, int buflen)
-{
-	const struct usbmix_selector_map *p;
-	int len;
-
-	if (!state->selector_map)
-		return 0;
-	for (p = state->selector_map; p->id; p++) {
-		if (p->id == unitid && index < p->count) {
-			len = strscpy(buf, p->names[index], buflen);
-			return len < 0 ? buflen : len;
-		}
-	}
-	return 0;
-}
 
 /*
  * find an audio control unit with the given unit id
@@ -1517,7 +1437,6 @@ static const struct usb_feature_control_info *get_feature_control_info(int contr
 }
 
 static void __build_feature_ctl(struct usb_mixer_interface *mixer,
-				const struct usbmix_name_map *imap,
 				u64 ctl_mask, int control,
 				struct usb_audio_term *iterm,
 				struct usb_audio_term *oterm,
@@ -1525,20 +1444,14 @@ static void __build_feature_ctl(struct usb_mixer_interface *mixer,
 {
 	const struct usb_feature_control_info *ctl_info;
 	unsigned int len = 0;
-	int mapped_name = 0;
 	struct snd_kcontrol *kctl;
 	struct usb_mixer_elem_info *cval;
-	const struct usbmix_name_map *map;
 	unsigned int range;
 
 	if (control == UAC_FU_GRAPHIC_EQUALIZER) {
 		/* FIXME: not supported yet */
 		return;
 	}
-
-	map = find_map(imap, unitid, control);
-	if (check_ignored_ctl(map))
-		return;
 
 	cval = kzalloc(sizeof(*cval), GFP_KERNEL);
 	if (!cval)
@@ -1587,9 +1500,7 @@ static void __build_feature_ctl(struct usb_mixer_interface *mixer,
 	}
 	kctl->private_free = snd_usb_mixer_elem_free;
 
-	len = check_mapped_name(map, kctl->id.name, sizeof(kctl->id.name));
-	mapped_name = len != 0;
-	if (!len && nameid)
+	if (nameid)
 		len = snd_usb_copy_string_desc(mixer->chip, nameid,
 				kctl->id.name, sizeof(kctl->id.name));
 
@@ -1618,15 +1529,14 @@ static void __build_feature_ctl(struct usb_mixer_interface *mixer,
 					 "Feature %d", unitid);
 		}
 
-		if (!mapped_name)
-			check_no_speaker_on_headset(kctl, mixer->chip->card);
+		check_no_speaker_on_headset(kctl, mixer->chip->card);
 
 		/*
 		 * determine the stream direction:
 		 * if the connected output is USB stream, then it's likely a
 		 * capture stream.  otherwise it should be playback (hopefully :)
 		 */
-		if (!mapped_name && oterm && !(oterm->type >> 16)) {
+		if (oterm && !(oterm->type >> 16)) {
 			if ((oterm->type & 0xff00) == 0x0100)
 				append_ctl_name(kctl, " Capture");
 			else
@@ -1656,7 +1566,6 @@ static void __build_feature_ctl(struct usb_mixer_interface *mixer,
 
 
 	if (control == UAC_FU_VOLUME) {
-		check_mapped_dB(map, cval);
 		if (cval->dBmin < cval->dBmax || !cval->initialized) {
 			kctl->tlv.c = snd_usb_mixer_vol_tlv;
 			kctl->vd[0].access |=
@@ -1694,16 +1603,8 @@ static void build_feature_ctl(struct mixer_build *state, void *raw_desc,
 	struct uac_feature_unit_descriptor *desc = raw_desc;
 	int nameid = uac_feature_unit_iFeature(desc);
 
-	__build_feature_ctl(state->mixer, state->map, ctl_mask, control,
+	__build_feature_ctl(state->mixer, ctl_mask, control,
 			iterm, &state->oterm, unitid, nameid, readonly_mask);
-}
-
-static void build_feature_ctl_badd(struct usb_mixer_interface *mixer,
-			      u64 ctl_mask, int control, int unitid,
-			      const struct usbmix_name_map *badd_map)
-{
-	__build_feature_ctl(mixer, badd_map, ctl_mask, control,
-			NULL, NULL, unitid, 0, 0);
 }
 
 static void get_connector_control_name(struct usb_mixer_interface *mixer,
@@ -1737,16 +1638,10 @@ static int connector_mixer_resume(struct usb_mixer_elem_list *list)
 
 /* Build a mixer control for a UAC connector control (jack-detect) */
 static void build_connector_control(struct usb_mixer_interface *mixer,
-				    const struct usbmix_name_map *imap,
 				    struct usb_audio_term *term, bool is_input)
 {
 	struct snd_kcontrol *kctl;
 	struct usb_mixer_elem_info *cval;
-	const struct usbmix_name_map *map;
-
-	map = find_map(imap, term->id, 0);
-	if (check_ignored_ctl(map))
-		return;
 
 	cval = kzalloc(sizeof(*cval), GFP_KERNEL);
 	if (!cval)
@@ -1782,11 +1677,8 @@ static void build_connector_control(struct usb_mixer_interface *mixer,
 		return;
 	}
 
-	if (check_mapped_name(map, kctl->id.name, sizeof(kctl->id.name)))
-		strlcat(kctl->id.name, " Jack", sizeof(kctl->id.name));
-	else
-		get_connector_control_name(mixer, term, is_input, kctl->id.name,
-					   sizeof(kctl->id.name));
+	get_connector_control_name(mixer, term, is_input, kctl->id.name,
+					sizeof(kctl->id.name));
 	kctl->private_free = snd_usb_mixer_elem_free;
 	snd_usb_mixer_add_control(&cval->head, kctl);
 }
@@ -2010,11 +1902,6 @@ static void build_mixer_unit_ctl(struct mixer_build *state,
 	struct usb_mixer_elem_info *cval;
 	unsigned int i, len;
 	struct snd_kcontrol *kctl;
-	const struct usbmix_name_map *map;
-
-	map = find_map(state->map, unitid, 0);
-	if (check_ignored_ctl(map))
-		return;
 
 	cval = kzalloc(sizeof(*cval), GFP_KERNEL);
 	if (!cval)
@@ -2043,10 +1930,8 @@ static void build_mixer_unit_ctl(struct mixer_build *state,
 	}
 	kctl->private_free = snd_usb_mixer_elem_free;
 
-	len = check_mapped_name(map, kctl->id.name, sizeof(kctl->id.name));
-	if (!len)
-		len = get_term_name(state->chip, iterm, kctl->id.name,
-				    sizeof(kctl->id.name), 0);
+	len = get_term_name(state->chip, iterm, kctl->id.name,
+				sizeof(kctl->id.name), 0);
 	if (!len)
 		snprintf(kctl->id.name, sizeof(kctl->id.name), "Mixer Source %d", in_ch + 1);
 
@@ -2082,7 +1967,7 @@ static int parse_audio_input_terminal(struct mixer_build *state, int unitid,
 	/* Check for jack detection. */
 	if ((iterm.type & 0xff00) != 0x0100 &&
 	    uac_v2v3_control_is_readable(bmctls, control))
-		build_connector_control(state->mixer, state->map, &iterm, true);
+		build_connector_control(state->mixer, &iterm, true);
 
 	return 0;
 }
@@ -2323,7 +2208,6 @@ static int build_audio_procunit(struct mixer_build *state, int unitid,
 	int i, err, nameid, type, len, val;
 	const struct procunit_info *info;
 	const struct procunit_value_info *valinfo;
-	const struct usbmix_name_map *map;
 	static const struct procunit_value_info default_value_info[] = {
 		{ 0x01, "Switch", USB_MIXER_BOOLEAN },
 		{ 0 }
@@ -2361,9 +2245,6 @@ static int build_audio_procunit(struct mixer_build *state, int unitid,
 				continue;
 		}
 
-		map = find_map(state->map, unitid, valinfo->control);
-		if (check_ignored_ctl(map))
-			continue;
 		cval = kzalloc(sizeof(*cval), GFP_KERNEL);
 		if (!cval)
 			return -ENOMEM;
@@ -2436,9 +2317,7 @@ static int build_audio_procunit(struct mixer_build *state, int unitid,
 		}
 		kctl->private_free = snd_usb_mixer_elem_free;
 
-		if (check_mapped_name(map, kctl->id.name, sizeof(kctl->id.name))) {
-			/* nothing */ ;
-		} else if (info->name) {
+		if (info->name) {
 			strscpy(kctl->id.name, info->name, sizeof(kctl->id.name));
 		} else {
 			if (extension_unit)
@@ -2594,7 +2473,6 @@ static int parse_audio_selector_unit(struct mixer_build *state, int unitid,
 	int err;
 	struct usb_mixer_elem_info *cval;
 	struct snd_kcontrol *kctl;
-	const struct usbmix_name_map *map;
 	char **namelist;
 
 	for (i = 0; i < desc->bNrInPins; i++) {
@@ -2604,10 +2482,6 @@ static int parse_audio_selector_unit(struct mixer_build *state, int unitid,
 	}
 
 	if (desc->bNrInPins == 1) /* only one ? nonsense! */
-		return 0;
-
-	map = find_map(state->map, unitid, 0);
-	if (check_ignored_ctl(map))
 		return 0;
 
 	cval = kzalloc(sizeof(*cval), GFP_KERNEL);
@@ -2649,9 +2523,7 @@ static int parse_audio_selector_unit(struct mixer_build *state, int unitid,
 			err = -ENOMEM;
 			goto error_name;
 		}
-		len = check_mapped_selector_name(state, unitid, i, namelist[i],
-						 MAX_ITEM_NAME_LEN);
-		if (! len && check_input_term(state, desc->baSourceID[i], &iterm) >= 0)
+		if (check_input_term(state, desc->baSourceID[i], &iterm) >= 0)
 			len = get_term_name(state->chip, &iterm, namelist[i],
 					    MAX_ITEM_NAME_LEN, 0);
 		if (! len)
@@ -2667,43 +2539,38 @@ static int parse_audio_selector_unit(struct mixer_build *state, int unitid,
 	kctl->private_value = (unsigned long)namelist;
 	kctl->private_free = usb_mixer_selector_elem_free;
 
-	/* check the static mapping table at first */
-	len = check_mapped_name(map, kctl->id.name, sizeof(kctl->id.name));
-	if (!len) {
-		/* no mapping ? */
-		switch (state->mixer->protocol) {
-		case UAC_VERSION_1:
-		case UAC_VERSION_2:
-		default:
-		/* if iSelector is given, use it */
-			nameid = uac_selector_unit_iSelector(desc);
-			if (nameid)
-				len = snd_usb_copy_string_desc(state->chip,
-							nameid, kctl->id.name,
-							sizeof(kctl->id.name));
-			break;
-		case UAC_VERSION_3:
-			/* TODO: Class-Specific strings not yet supported */
-			break;
-		}
-
-		/* ... or pick up the terminal name at next */
-		if (!len)
-			len = get_term_name(state->chip, &state->oterm,
-				    kctl->id.name, sizeof(kctl->id.name), 0);
-		/* ... or use the fixed string "USB" as the last resort */
-		if (!len)
-			strscpy(kctl->id.name, "USB", sizeof(kctl->id.name));
-
-		/* and add the proper suffix */
-		if (desc->bDescriptorSubtype == UAC2_CLOCK_SELECTOR ||
-		    desc->bDescriptorSubtype == UAC3_CLOCK_SELECTOR)
-			append_ctl_name(kctl, " Clock Source");
-		else if ((state->oterm.type & 0xff00) == 0x0100)
-			append_ctl_name(kctl, " Capture Source");
-		else
-			append_ctl_name(kctl, " Playback Source");
+	switch (state->mixer->protocol) {
+	case UAC_VERSION_1:
+	case UAC_VERSION_2:
+	default:
+	/* if iSelector is given, use it */
+		nameid = uac_selector_unit_iSelector(desc);
+		if (nameid)
+			len = snd_usb_copy_string_desc(state->chip,
+						nameid, kctl->id.name,
+						sizeof(kctl->id.name));
+		break;
+	case UAC_VERSION_3:
+		/* TODO: Class-Specific strings not yet supported */
+		break;
 	}
+
+	/* ... or pick up the terminal name at next */
+	if (!len)
+		len = get_term_name(state->chip, &state->oterm,
+				kctl->id.name, sizeof(kctl->id.name), 0);
+	/* ... or use the fixed string "USB" as the last resort */
+	if (!len)
+		strscpy(kctl->id.name, "USB", sizeof(kctl->id.name));
+
+	/* and add the proper suffix */
+	if (desc->bDescriptorSubtype == UAC2_CLOCK_SELECTOR ||
+		desc->bDescriptorSubtype == UAC3_CLOCK_SELECTOR)
+		append_ctl_name(kctl, " Clock Source");
+	else if ((state->oterm.type & 0xff00) == 0x0100)
+		append_ctl_name(kctl, " Capture Source");
+	else
+		append_ctl_name(kctl, " Playback Source");
 
 	usb_audio_dbg(state->chip, "[%d] SU [%s] items = %d\n",
 		    cval->head.id, kctl->id.name, desc->bNrInPins);
@@ -2886,38 +2753,6 @@ static const struct uac3_badd_profile uac3_badd_profiles[] = {
 	{ 0 } /* terminator */
 };
 
-static bool uac3_badd_func_has_valid_channels(struct usb_mixer_interface *mixer,
-					      const struct uac3_badd_profile *f,
-					      int c_chmask, int p_chmask)
-{
-	/*
-	 * If both playback/capture channels are dynamic, make sure
-	 * at least one channel is present
-	 */
-	if (f->c_chmask < 0 && f->p_chmask < 0) {
-		if (!c_chmask && !p_chmask) {
-			usb_audio_warn(mixer->chip, "BAAD %s: no channels?",
-				       f->name);
-			return false;
-		}
-		return true;
-	}
-
-	if ((f->c_chmask < 0 && !c_chmask) ||
-	    (f->c_chmask >= 0 && f->c_chmask != c_chmask)) {
-		usb_audio_warn(mixer->chip, "BAAD %s c_chmask mismatch",
-			       f->name);
-		return false;
-	}
-	if ((f->p_chmask < 0 && !p_chmask) ||
-	    (f->p_chmask >= 0 && f->p_chmask != p_chmask)) {
-		usb_audio_warn(mixer->chip, "BAAD %s p_chmask mismatch",
-			       f->name);
-		return false;
-	}
-	return true;
-}
-
 /*
  * create mixer controls for UAC3 BADD profiles
  *
@@ -2931,9 +2766,7 @@ static int snd_usb_mixer_controls_badd(struct usb_mixer_interface *mixer,
 	struct usb_device *dev = mixer->chip->dev;
 	struct usb_interface_assoc_descriptor *assoc;
 	int badd_profile = mixer->chip->badd_profile;
-	const struct uac3_badd_profile *f;
-	const struct usbmix_ctl_map *map;
-	int p_chmask = 0, c_chmask = 0, st_chmask = 0;
+	int p_chmask = 0, c_chmask = 0;
 	int i;
 
 	assoc = usb_ifnum_to_if(dev, ctrlif)->intf_assoc;
@@ -3010,67 +2843,7 @@ static int snd_usb_mixer_controls_badd(struct usb_mixer_interface *mixer,
 		"UAC3 BADD profile 0x%x: detected c_chmask=%d p_chmask=%d\n",
 		badd_profile, c_chmask, p_chmask);
 
-	if (!map->id)
 		return -EINVAL;
-
-	for (f = uac3_badd_profiles; f->name; f++) {
-		if (badd_profile == f->subclass)
-			break;
-	}
-	if (!f->name)
-		return -EINVAL;
-	if (!uac3_badd_func_has_valid_channels(mixer, f, c_chmask, p_chmask))
-		return -EINVAL;
-	st_chmask = f->st_chmask;
-
-	/* Playback */
-	if (p_chmask) {
-		/* Master channel, always writable */
-		build_feature_ctl_badd(mixer, 0, UAC_FU_MUTE,
-				       UAC3_BADD_FU_ID2, map->map);
-		/* Mono/Stereo volume channels, always writable */
-		build_feature_ctl_badd(mixer, p_chmask, UAC_FU_VOLUME,
-				       UAC3_BADD_FU_ID2, map->map);
-	}
-
-	/* Capture */
-	if (c_chmask) {
-		/* Master channel, always writable */
-		build_feature_ctl_badd(mixer, 0, UAC_FU_MUTE,
-				       UAC3_BADD_FU_ID5, map->map);
-		/* Mono/Stereo volume channels, always writable */
-		build_feature_ctl_badd(mixer, c_chmask, UAC_FU_VOLUME,
-				       UAC3_BADD_FU_ID5, map->map);
-	}
-
-	/* Side tone-mixing */
-	if (st_chmask) {
-		/* Master channel, always writable */
-		build_feature_ctl_badd(mixer, 0, UAC_FU_MUTE,
-				       UAC3_BADD_FU_ID7, map->map);
-		/* Mono volume channel, always writable */
-		build_feature_ctl_badd(mixer, 1, UAC_FU_VOLUME,
-				       UAC3_BADD_FU_ID7, map->map);
-	}
-
-	/* Insertion Control */
-	if (f->subclass == UAC3_FUNCTION_SUBCLASS_HEADSET_ADAPTER) {
-		struct usb_audio_term iterm, oterm;
-
-		/* Input Term - Insertion control */
-		memset(&iterm, 0, sizeof(iterm));
-		iterm.id = UAC3_BADD_IT_ID4;
-		iterm.type = UAC_BIDIR_TERMINAL_HEADSET;
-		build_connector_control(mixer, map->map, &iterm, true);
-
-		/* Output Term - Insertion control */
-		memset(&oterm, 0, sizeof(oterm));
-		oterm.id = UAC3_BADD_OT_ID3;
-		oterm.type = UAC_BIDIR_TERMINAL_HEADSET;
-		build_connector_control(mixer, map->map, &oterm, false);
-	}
-
-	return 0;
 }
 
 /*
@@ -3082,7 +2855,6 @@ static int snd_usb_mixer_controls(struct usb_mixer_interface *mixer)
 {
 	struct mixer_build state;
 	int err;
-	const struct usbmix_ctl_map *map;
 	void *p;
 
 	memset(&state, 0, sizeof(state));
@@ -3090,16 +2862,6 @@ static int snd_usb_mixer_controls(struct usb_mixer_interface *mixer)
 	state.mixer = mixer;
 	state.buffer = mixer->hostif->extra;
 	state.buflen = mixer->hostif->extralen;
-
-	/* check the mapping table */
-	for (map = usbmix_ctl_maps; map->id; map++) {
-		if (map->id == state.chip->usb_id) {
-			state.map = map->map;
-			state.selector_map = map->selector_map;
-			mixer->connector_map = map->connector_map;
-			break;
-		}
-	}
 
 	p = NULL;
 	while ((p = snd_usb_find_csint_desc(mixer->hostif->extra,
@@ -3142,7 +2904,7 @@ static int snd_usb_mixer_controls(struct usb_mixer_interface *mixer)
 			if ((state.oterm.type & 0xff00) != 0x0100 &&
 			    uac_v2v3_control_is_readable(le16_to_cpu(desc->bmControls),
 							 UAC2_TE_CONNECTOR)) {
-				build_connector_control(state.mixer, state.map,
+				build_connector_control(state.mixer,
 							&state.oterm, false);
 			}
 		} else {  /* UAC_VERSION_3 */
@@ -3168,7 +2930,7 @@ static int snd_usb_mixer_controls(struct usb_mixer_interface *mixer)
 			if ((state.oterm.type & 0xff00) != 0x0100 &&
 			    uac_v2v3_control_is_readable(le32_to_cpu(desc->bmControls),
 							 UAC3_TE_INSERTION)) {
-				build_connector_control(state.mixer, state.map,
+				build_connector_control(state.mixer,
 							&state.oterm, false);
 			}
 		}

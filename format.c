@@ -94,13 +94,7 @@ static u64 parse_audio_format_i_type(struct snd_usb_audio *chip,
 		format = BIT(UAC_FORMAT_TYPE_I_PCM);
 	}
 	if (format & BIT(UAC_FORMAT_TYPE_I_PCM)) {
-		if (((chip->usb_id == USB_ID(0x0582, 0x0016)) ||
-		     /* Edirol SD-90 */
-		     (chip->usb_id == USB_ID(0x0582, 0x000c))) &&
-		     /* Roland SC-D70 */
-		    sample_width == 24 && sample_bytes == 2)
-			sample_bytes = 3;
-		else if (sample_width > sample_bytes * 8) {
+		if (sample_width > sample_bytes * 8) {
 			usb_audio_info(chip, "%u:%d : sample bitwidth %d in over sample bytes %d\n",
 				 fp->iface, fp->altsetting,
 				 sample_width, sample_bytes);
@@ -128,11 +122,6 @@ static u64 parse_audio_format_i_type(struct snd_usb_audio *chip,
 		}
 	}
 	if (format & BIT(UAC_FORMAT_TYPE_I_PCM8)) {
-		/* Dallas DS4201 workaround: it advertises U8 format, but really
-		   supports S8. */
-		if (chip->usb_id == USB_ID(0x04fa, 0x4201))
-			pcm_formats |= SNDRV_PCM_FMTBIT_S8;
-		else
 			pcm_formats |= SNDRV_PCM_FMTBIT_U8;
 	}
 	if (format & BIT(UAC_FORMAT_TYPE_I_IEEE_FLOAT))
@@ -148,20 +137,6 @@ static u64 parse_audio_format_i_type(struct snd_usb_audio *chip,
 	}
 
 	return pcm_formats;
-}
-
-static int set_fixed_rate(struct audioformat *fp, int rate, int rate_bits)
-{
-	kfree(fp->rate_table);
-	fp->rate_table = kmalloc(sizeof(int), GFP_KERNEL);
-	if (!fp->rate_table)
-		return -ENOMEM;
-	fp->nr_rates = 1;
-	fp->rate_min = rate;
-	fp->rate_max = rate;
-	fp->rates = rate_bits;
-	fp->rate_table[0] = rate;
-	return 0;
 }
 
 /* set up rate_min, rate_max and rates from the rate table */
@@ -219,21 +194,6 @@ static int parse_audio_format_rates_v1(struct snd_usb_audio *chip, struct audiof
 			unsigned int rate = combine_triple(&fmt[idx]);
 			if (!rate)
 				continue;
-			/* C-Media CM6501 mislabels its 96 kHz altsetting */
-			/* Terratec Aureon 7.1 USB C-Media 6206, too */
-			/* Ozone Z90 USB C-Media, too */
-			if (rate == 48000 && nr_rates == 1 &&
-			    (chip->usb_id == USB_ID(0x0d8c, 0x0201) ||
-			     chip->usb_id == USB_ID(0x0d8c, 0x0102) ||
-			     chip->usb_id == USB_ID(0x0d8c, 0x0078) ||
-			     chip->usb_id == USB_ID(0x0ccd, 0x00b1)) &&
-			    fp->altsetting == 5 && fp->maxpacksize == 392)
-				rate = 96000;
-			/* Creative VF0420/VF0470 Live Cams report 16 kHz instead of 8kHz */
-			if (rate == 16000 &&
-			    (chip->usb_id == USB_ID(0x041e, 0x4064) ||
-			     chip->usb_id == USB_ID(0x041e, 0x4068)))
-				rate = 8000;
 
 			fp->rate_table[fp->nr_rates++] = rate;
 		}
@@ -251,93 +211,7 @@ static int parse_audio_format_rates_v1(struct snd_usb_audio *chip, struct audiof
 		fp->rate_max = combine_triple(&fmt[offset + 4]);
 	}
 
-	/* Jabra Evolve 65 headset */
-	if (chip->usb_id == USB_ID(0x0b0e, 0x030b) ||
-	    chip->usb_id == USB_ID(0x0b0e, 0x030c)) {
-		/* only 48kHz for playback while keeping 16kHz for capture */
-		if (fp->nr_rates != 1)
-			return set_fixed_rate(fp, 48000, SNDRV_PCM_RATE_48000);
-	}
-
 	return 0;
-}
-
-
-/*
- * Presonus Studio 1810c supports a limited set of sampling
- * rates per altsetting but reports the full set each time.
- * If we don't filter out the unsupported rates and attempt
- * to configure the card, it will hang refusing to do any
- * further audio I/O until a hard reset is performed.
- *
- * The list of supported rates per altsetting (set of available
- * I/O channels) is described in the owner's manual, section 2.2.
- */
-static bool s1810c_valid_sample_rate(struct audioformat *fp,
-				     unsigned int rate)
-{
-	switch (fp->altsetting) {
-	case 1:
-		/* All ADAT ports available */
-		return rate <= 48000;
-	case 2:
-		/* Half of ADAT ports available */
-		return (rate == 88200 || rate == 96000);
-	case 3:
-		/* Analog I/O only (no S/PDIF nor ADAT) */
-		return rate >= 176400;
-	default:
-		return false;
-	}
-	return false;
-}
-
-/*
- * Many Focusrite devices supports a limited set of sampling rates per
- * altsetting. Maximum rate is exposed in the last 4 bytes of Format Type
- * descriptor which has a non-standard bLength = 10.
- */
-static bool focusrite_valid_sample_rate(struct snd_usb_audio *chip,
-					struct audioformat *fp,
-					unsigned int rate)
-{
-	struct usb_host_interface *alts;
-	unsigned char *fmt;
-	unsigned int max_rate;
-
-	alts = snd_usb_get_host_interface(chip, fp->iface, fp->altsetting);
-	if (!alts)
-		return true;
-
-	fmt = snd_usb_find_csint_desc(alts->extra, alts->extralen,
-				      NULL, UAC_FORMAT_TYPE);
-	if (!fmt)
-		return true;
-
-	if (fmt[0] == 10) { /* bLength */
-		max_rate = combine_quad(&fmt[6]);
-
-		switch (max_rate) {
-		case 192000:
-			if (rate == 176400 || rate == 192000)
-				return true;
-			fallthrough;
-		case 96000:
-			if (rate == 88200 || rate == 96000)
-				return true;
-			fallthrough;
-		case 48000:
-			return (rate == 44100 || rate == 48000);
-		default:
-			usb_audio_info(chip,
-				"%u:%d : unexpected max rate: %u\n",
-				fp->iface, fp->altsetting, max_rate);
-
-			return true;
-		}
-	}
-
-	return true;
 }
 
 /*
@@ -375,20 +249,6 @@ static int parse_uac2_sample_rate_range(struct snd_usb_audio *chip,
 
 		for (rate = min; rate <= max; rate += res) {
 
-			/* Filter out invalid rates on Presonus Studio 1810c */
-			if (chip->usb_id == USB_ID(0x194f, 0x010c) &&
-			    !s1810c_valid_sample_rate(fp, rate))
-				goto skip_rate;
-			/* Filter out invalid rates on Presonus Studio 1824c */
-			if (chip->usb_id == USB_ID(0x194f, 0x010d) &&
-			    !s1810c_valid_sample_rate(fp, rate))
-				goto skip_rate;
-
-			/* Filter out invalid rates on Focusrite devices */
-			if (USB_ID_VENDOR(chip->usb_id) == 0x1235 &&
-			    !focusrite_valid_sample_rate(chip, fp, rate))
-				goto skip_rate;
-
 			if (fp->rate_table)
 				fp->rate_table[nr_rates] = rate;
 			nr_rates++;
@@ -397,7 +257,6 @@ static int parse_uac2_sample_rate_range(struct snd_usb_audio *chip,
 				break;
 			}
 
-skip_rate:
 			/* avoid endless loop */
 			if (res == 0)
 				break;
@@ -427,7 +286,7 @@ static int parse_audio_format_rates_v2v3(struct snd_usb_audio *chip,
 {
 	struct usb_device *dev = chip->dev;
 	unsigned char tmp[2], *data;
-	int nr_triplets, data_size, ret = 0, ret_l6;
+	int nr_triplets, data_size, ret = 0;
 	int clock = snd_usb_clock_find_source(chip, fp, false);
 	struct usb_host_interface *ctrl_intf;
 
@@ -447,20 +306,6 @@ static int parse_audio_format_rates_v2v3(struct snd_usb_audio *chip,
 			      tmp, sizeof(tmp));
 
 	if (ret < 0) {
-		if (ret_l6 == -ENODEV) {
-			/* no line6 device found continue showing the error */
-			dev_err(&dev->dev,
-				"%s(): unable to retrieve number of sample rates (clock %d)\n",
-				__func__, clock);
-			goto err;
-		}
-		if (ret_l6 == 0) {
-			dev_info(&dev->dev,
-				"%s(): unable to retrieve number of sample rates: set it to a predefined value (clock %d).\n",
-				__func__, clock);
-			return 0;
-		}
-		ret = ret_l6;
 		goto err;
 	}
 
@@ -550,22 +395,7 @@ static int parse_audio_format_i(struct snd_usb_audio *chip,
 	}
 
 	if (fmt_type == UAC_FORMAT_TYPE_III) {
-		/* FIXME: the format type is really IECxxx
-		 *        but we give normal PCM format to get the existing
-		 *        apps working...
-		 */
-		switch (chip->usb_id) {
-
-		case USB_ID(0x0763, 0x2003): /* M-Audio Audiophile USB */
-			if (chip->setup == 0x00 && 
-			    fp->altsetting == 6)
-				pcm_format = SNDRV_PCM_FORMAT_S16_BE;
-			else
-				pcm_format = SNDRV_PCM_FORMAT_S16_LE;
-			break;
-		default:
 			pcm_format = SNDRV_PCM_FORMAT_S16_LE;
-		}
 		fp->formats = pcm_format_to_bits(pcm_format);
 	} else {
 		fp->formats = parse_audio_format_i_type(chip, fp, format, _fmt);
@@ -683,20 +513,6 @@ int snd_usb_parse_audio_format(struct snd_usb_audio *chip,
 	fp->fmt_type = fmt->bFormatType;
 	if (err < 0)
 		return err;
-#if 1
-	/* FIXME: temporary hack for extigy/audigy 2 nx/zs */
-	/* extigy apparently supports sample rates other than 48k
-	 * but not in ordinary way.  so we enable only 48k atm.
-	 */
-	if (chip->usb_id == USB_ID(0x041e, 0x3000) ||
-	    chip->usb_id == USB_ID(0x041e, 0x3020) ||
-	    chip->usb_id == USB_ID(0x041e, 0x3061)) {
-		if (fmt->bFormatType == UAC_FORMAT_TYPE_I &&
-		    fp->rates != SNDRV_PCM_RATE_48000 &&
-		    fp->rates != SNDRV_PCM_RATE_96000)
-			return -ENOTSUPP;
-	}
-#endif
 	return 0;
 }
 

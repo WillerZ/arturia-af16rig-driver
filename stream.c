@@ -549,13 +549,6 @@ static int __snd_usb_add_audio_stream(struct snd_usb_audio *chip,
 
 	snd_usb_init_substream(as, stream, fp, pd);
 
-	/*
-	 * Keep using head insertion for M-Audio Audiophile USB (tm) which has a
-	 * fix to swap capture stream order in conf/cards/USB-audio.conf
-	 */
-	if (chip->usb_id == USB_ID(0x0763, 0x2003))
-		list_add(&as->list, &chip->pcm_list);
-	else
 		list_add_tail(&as->list, &chip->pcm_list);
 
 	chip->pcm_devs++;
@@ -829,14 +822,6 @@ found_clock:
 		return NULL;
 	}
 
-	/*
-	 * Blue Microphones workaround: The last altsetting is
-	 * identical with the previous one, except for a larger
-	 * packet size, but is actually a mislabeled two-channel
-	 * setting; ignore it.
-	 *
-	 * Part 2: format
-	 */
 	fp = audio_format_alloc_init(chip, alts, protocol, iface_no,
 				     altset_idx, altno, num_channels, clock);
 	if (!fp)
@@ -1124,13 +1109,6 @@ static int __snd_usb_parse_audio_interface(struct snd_usb_audio *chip,
 	iface = usb_ifnum_to_if(dev, iface_no);
 
 	num = iface->num_altsetting;
-
-	/*
-	 * Dallas DS4201 workaround: It presents 5 altsettings, but the last
-	 * one misses syncpipe, and does not produce any sound.
-	 */
-	if (chip->usb_id == USB_ID(0x04fa, 0x4201) && num >= 4)
-		num = 4;
 
 	for (i = 0; i < num; i++) {
 		alts = &iface->altsetting[i];

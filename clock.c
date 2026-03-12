@@ -211,13 +211,6 @@ static bool uac_clock_source_is_valid(struct snd_usb_audio *chip,
 		dev_warn(&dev->dev,
 			 "%s(): cannot get clock validity for id %d (error %d)\n",
 			   __func__, source_id, err);
-		/*
-		 * Arturia Audiofuse 16rig
-		 * Always has this problem; has working clock id 41.
-		 */
-		if (chip->usb_id == USB_ID(0x1c75, 0xaf20)) {
-			return source_id == 41;
-		}
 		return false;
 	}
 
@@ -570,15 +563,6 @@ static int set_sample_rate_v2v3(struct snd_usb_audio *chip,
 			      "%d:%d: freq mismatch: req %d, clock runs @%d\n",
 			      fmt->iface, fmt->altsetting, rate, cur_rate);
 		/* continue processing */
-	}
-
-	/* FIXME - TEAC devices require the immediate interface setup */
-	if (USB_ID_VENDOR(chip->usb_id) == 0x0644) {
-		bool cur_base_48k = (rate % 48000 == 0);
-		bool prev_base_48k = (prev_rate % 48000 == 0);
-		if (cur_base_48k != prev_base_48k) {
-			usb_set_interface(chip->dev, fmt->iface, fmt->altsetting);
-		}
 	}
 
 validation:
