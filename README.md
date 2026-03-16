@@ -6,6 +6,30 @@ This driver is known to be limited in functionality and probably has other bugs.
 
 This driver was made by copying the main Linux USB Audio driver, applying a patch the maintainers shared with me to increase the maximum number of PCM channels, hacking out the support for all other USB audio devices, and making the changes needed to get the AF16Rig to work. The changes are marked with `/* Begin AF16Rig Patch */` etc. with the hope that this makes it easier to contribute the changes back to kernel mainline later.
 
+## Do this first
+
+You need to stop the snd_usb_audio module from claiming the AF16Rig. To do this you must do one of the following things:
+
+### Option 1 - use a linux kernel that knows this already
+
+[Use a kernel that includes the patch from this email](https://lore.kernel.org/linux-sound/CAKSkzpsn71v1GQYkj9pGq_FjyLaY1HT_7qBmJqUj75OEXEGbNQ@mail.gmail.com/).
+
+### Option 2 - disable it with an alias
+
+Find an existing disabled device and tell snd_usb_audio the AF16Rig is one of those. On my system I can do this by adding:
+
+    snd_usb_audio.quirk_alias=1c75af20:05820044
+
+to /etc/default/grub, running the command to update grub, and rebooting.
+
+### Option 3 - disable it the other way
+
+On my system I can do this by adding:
+
+    snd_usb_audio.vid=0x1c75 snd_usb_audio.pid=0xaf20 snd_usb_audio.enable=false
+
+to /etc/default/grub, running the command to update grub, and rebooting.
+
 ## Known limitations
 
 This driver is limited to sample rates of 44.1kHz and 48kHz. This is because:
