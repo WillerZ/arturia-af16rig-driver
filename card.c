@@ -397,18 +397,9 @@ static void usb_audio_make_shortname(struct usb_device *dev,
 {
 	struct snd_card *card = chip->card;
 	
-	/* retrieve the device string as shortname */
-	if (!dev->descriptor.iProduct ||
-	    usb_string(dev, dev->descriptor.iProduct,
-		       card->shortname, sizeof(card->shortname)) <= 0) {
-		/* no name available from anywhere, so use ID */
-		scnprintf(card->shortname, sizeof(card->shortname),
-			  "USB Device %#04x:%#04x",
-			  USB_ID_VENDOR(chip->usb_id),
-			  USB_ID_PRODUCT(chip->usb_id));
-	}
-
-	strim(card->shortname);
+/* Begin AF16Rig Patch */
+	scnprintf(card->shortname, sizeof(card->shortname), "AF16Rig");
+/* End AF16Rig Patch */
 }
 
 static void usb_audio_make_longname(struct usb_device *dev,
